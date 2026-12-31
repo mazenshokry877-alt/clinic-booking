@@ -543,70 +543,168 @@
     return d;
   }
 
+  function addDays(d, n) {
+    var x = new Date(d.getTime());
+    x.setDate(x.getDate() + n);
+    return x;
+  }
+
+  function sumPrice(list) {
+    return list.reduce(function (sum, b) { return sum + Number(b.price || 0); }, 0);
+  }
+
+  function inDays(list, fromIso, toIso) {
+    return list.filter(function (b) { return b.day >= fromIso && b.day <= toIso; });
+  }
+
+  function change(cur, prev) {
+    if (!prev) return cur > 0 ? 'new' : 0;
+    return Math.round(((cur - prev) / prev) * 100);
+  }
+
+  function hourLabel(h) {
+    var suffix = h < 12 ? 'ص' : 'م';
+    var h12 = h % 12;
+    if (h12 === 0) h12 = 12;
+    return h12 + ' ' + suffix;
+  }
+
   function analyticsFor(rows) {
     var t = today();
     var todayIso = isoDay(t);
-    var weekStartIso = isoDay(startOfWeek(t));
+    var weekStart = startOfWeek(t);
+    var weekStartIso = isoDay(weekStart);
     var monthKey = todayIso.slice(0, 7);
+    var prevMonthDate = new Date(t.getFullYear(), t.getMonth() - 1, 1);
+    var prevMonthKey = isoDay(prevMonthDate).slice(0, 7);
+
     var live = rows.filter(function (b) { return b.status !== 'cancelled'; });
+    var confirmed = rows.filter(function (b) { return b.status === 'confirmed'; });
+    var pending = rows.filter(function (b) { return b.status === 'pending'; });
+    var cancelled = rows.filter(function (b) { return b.status === 'cancelled'; });
 
-    function inRange(fromIso, toIso) {
-      return live.filter(function (b) { return b.day >= fromIso && b.day <= toIso; }).length;
-    }
-
+    var revToday = sumPrice(inDays(live, todayIso, todayIso));
+    var revYesterday = sumPrice(inDays(live, isoDay(addDays(t, -1)), isoDay(addDays(t, -1))));
+    var revWeek = sumPrice(inDays(live, weekStartIso, todayIso));
+    var revPrevWeek = sumPrice(inDays(live, isoDay(addDays(weekStart, -7)), isoDay(addDays(t, -7))));
     var monthRows = live.filter(function (b) { return String(b.day).slice(0, 7) === monthKey; });
-    var confirmed = rows.filter(function (b) { return b.status === 'confirmed'; }).length;
-    var pending = rows.filter(function (b) { return b.status === 'pending'; }).length;
-    var cancelled = rows.filter(function (b) { return b.status === 'cancelled'; }).length;
-    var active = confirmed + pending;
+    var prevMonthRows = live.filter(function (b) { return String(b.day).slice(0, 7) === prevMonthKey; });
+    var revMonth = sumPrice(monthRows);
+    var revPrevMonth = sumPrice(prevMonthRows);
+
+    var last30 = inDays(live, isoDay(addDays(t, -29)), todayIso);
+    var avgValue = live.length ? Math.round(sumPrice(live) / live.length) : 0;
+    var avgPerDay = (last30.length / 30);
+
+    var upcoming = live.filter(function (b) { return b.day >= todayIso; });
+    var expectedConfirmed = sumPrice(upcoming.filter(function (b) { return b.status === 'confirmed'; }));
+    var expectedPending = sumPrice(upcoming.filter(function (b) { return b.status === 'pending'; }));
+    var lostMonth = sumPrice(cancelled.filter(function (b) { return String(b.day).slice(0, 7) === monthKey; }));
 
     var days = [];
     for (var i = 0; i < 14; i++) {
-      var d = new Date(t.getTime());
-      d.setDate(d.getDate() + i);
+      var d = addDays(t, i);
       var iso = isoDay(d);
       days.push({ iso: iso, date: d, n: live.filter(function (b) { return b.day === iso; }).length });
     }
 
+    var dayNames = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+    var byDay = [0, 0, 0, 0, 0, 0, 0];
+    var byHour = {};
+    live.forEach(function (b) {
+      var dd = new Date(String(b.day) + 'T00:00:00');
+      if (!isNaN(dd.getTime())) byDay[dd.getDay()] += 1;
+      var hh = parseInt(String(b.slot || '').slice(0, 2), 10);
+      if (!isNaN(hh)) byHour[hh] = (byHour[hh] || 0) + 1;
+    });
+    var busiestDay = null;
+    byDay.forEach(function (n, idx) {
+      if (!busiestDay || n > busiestDay.n) busiestDay = { name: dayNames[idx], n: n };
+    });
+    var busiestHour = null;
+    Object.keys(byHour).forEach(function (h) {
+      var n = byHour[h];
+      if (!busiestHour || n > busiestHour.n) busiestHour = { hour: Number(h), n: n };
+    });
+
     var services = {};
+    var totalRevenue = 0;
     live.forEach(function (b) {
       var key = b.service_name || 'غير محدد';
       services[key] = services[key] || { name: key, n: 0, revenue: 0 };
       services[key].n += 1;
       services[key].revenue += Number(b.price || 0);
+      totalRevenue += Number(b.price || 0);
     });
-    var ranked = Object.keys(services).map(function (k) { return services[k]; })
-      .sort(function (a, b) { return b.n - a.n || b.revenue - a.revenue; }).slice(0, 5);
+    var ranked = Object.keys(services).map(function (k) {
+      var s = services[k];
+      s.share = totalRevenue ? (s.revenue / totalRevenue) * 100 : 0;
+      return s;
+    }).sort(function (a, b) { return b.revenue - a.revenue; }).slice(0, 5);
+
+    var say = '';
+    if (ranked.length && busiestDay && busiestDay.n) {
+      say = 'أكتر يوم بيجي فيه حجوزات هو ' + busiestDay.name + '، وأكتر خدمة بتجيب فلوس هي ' +
+        ranked[0].name + ' بحوالي ' + Math.round(ranked[0].share) + '٪ من الإيراد.';
+    } else {
+      say = 'لسه مفيش حجوزات كفاية عشان نقول حاجة مفيدة.';
+    }
 
     return {
-      today: inRange(todayIso, todayIso),
-      week: inRange(weekStartIso, todayIso),
+      today: inDays(live, todayIso, todayIso).length,
+      week: inDays(live, weekStartIso, todayIso).length,
       month: monthRows.length,
-      revenue: monthRows.reduce(function (sum, b) { return sum + Number(b.price || 0); }, 0),
-      rate: active ? Math.round((confirmed / active) * 100) : 0,
-      confirmed: confirmed,
-      pending: pending,
-      cancelled: cancelled,
+      revenue: {
+        today: { value: revToday, delta: change(revToday, revYesterday), label: 'إيراد النهاردة' },
+        week: { value: revWeek, delta: change(revWeek, revPrevWeek), label: 'إيراد الأسبوع' },
+        month: { value: revMonth, delta: change(revMonth, revPrevMonth), label: 'إيراد الشهر' }
+      },
+      rate: (confirmed.length + pending.length) ? Math.round((confirmed.length / (confirmed.length + pending.length)) * 100) : 0,
+      confirmed: confirmed.length,
+      pending: pending.length,
+      cancelled: cancelled.length,
+      avgValue: avgValue,
+      avgPerDay: avgPerDay,
+      expectedConfirmed: expectedConfirmed,
+      expectedPending: expectedPending,
+      lostMonth: lostMonth,
+      busiestDay: busiestDay,
+      busiestHour: busiestHour,
       days: days,
       ranked: ranked,
-      top: ranked.length ? ranked[0].n : 0
+      say: say
     };
+  }
+
+  function deltaTag(delta) {
+    if (delta === 'new') return '<span class="delta up">جديد</span>';
+    if (delta === 0) return '<span class="delta flat">—</span>';
+    if (delta > 0) return '<span class="delta up">+' + delta + '٪</span>';
+    return '<span class="delta down">' + delta + '٪</span>';
   }
 
   function renderAnalytics(rows) {
     var a = analyticsFor(rows);
 
-    function kpi(value, label) {
-      return '<div class="kpi"><b>' + value + '</b><span>' + label + '</span></div>';
+    function revRow(item) {
+      return '<div class="rev-row"><span class="rev-label">' + item.label + '</span>' +
+        '<b>' + money(item.value) + '</b>' + deltaTag(item.delta) + '</div>';
     }
 
-    var kpis = '<div class="kpis">' +
-      kpi(a.today, 'النهاردة') +
-      kpi(a.week, 'الأسبوع ده') +
-      kpi(a.month, 'الشهر ده') +
-      kpi(money(a.revenue), 'إيراد الشهر') +
-      kpi(a.rate + '٪', 'نسبة التأكيد') +
-      kpi(a.cancelled, 'إلغاءات') +
+    var revenue = '<div class="rev">' +
+      revRow(a.revenue.today) + revRow(a.revenue.week) + revRow(a.revenue.month) + '</div>';
+
+    function mini(value, label) {
+      return '<div class="mini-stat"><b>' + value + '</b><span>' + label + '</span></div>';
+    }
+
+    var minis = '<div class="minis">' +
+      mini(money(a.avgValue), 'متوسط الحجز') +
+      mini(a.avgPerDay.toFixed(1), 'حجز/يوم آخر 30') +
+      mini(money(a.expectedConfirmed), 'متوقع مؤكد') +
+      mini(money(a.expectedPending), 'متوقع في الانتظار') +
+      mini(money(a.lostMonth), 'ملغي الشهر') +
+      mini(a.busiestHour ? hourLabel(a.busiestHour.hour) : '—', 'أزحم ساعة') +
       '</div>';
 
     var maxN = 1;
@@ -637,7 +735,7 @@
       { key: 'cancelled', n: a.cancelled, label: 'ملغي' }
     ].filter(function (s) { return s.n > 0; });
 
-    var stack = '<div class="card-chart"><div class="chart-title">حالة الحجوزات</div>' +
+    var status = '<div class="card-chart"><div class="chart-title">حالة الحجوزات</div>' +
       (statusTotal
         ? '<div class="stack">' + segs.map(function (s) {
             return '<i class="s-' + s.key + '" style="width:' + ((s.n / statusTotal) * 100).toFixed(1) + '%"></i>';
@@ -647,18 +745,19 @@
         return '<span><i class="s-' + s.key + '"></i>' + s.label + ' <b>' + s.n + '</b></span>';
       }).join('') + '</div></div>';
 
-    var services = '<div class="card-chart"><div class="chart-title">الخدمات الأكثر طلباً</div>' +
+    var services = '<div class="card-chart"><div class="chart-title">الإيراد حسب الخدمة</div>' +
       (a.ranked.length
         ? '<div class="svc">' + a.ranked.map(function (s) {
-            var width = a.top ? Math.round((s.n / a.top) * 100) : 0;
             return '<div class="svc-row"><div class="svc-top"><span class="svc-name">' + esc(s.name) + '</span>' +
-              '<span>' + s.n + ' حجز · ' + money(s.revenue) + '</span></div>' +
-              '<div class="svc-bar"><i style="width:' + width + '%"></i></div></div>';
+              '<span>' + money(s.revenue) + ' · ' + Math.round(s.share) + '٪</span></div>' +
+              '<div class="svc-bar"><i style="width:' + s.share.toFixed(1) + '%"></i></div></div>';
           }).join('') + '</div>'
         : '<p class="fine">مفيش حجوزات لسه.</p>') + '</div>';
 
     return '<div class="analytics">' +
-      '<div class="list-head">أرقام العيادة</div>' + kpis + chart + stack + services +
+      '<div class="list-head">أرقام العيادة</div>' + revenue + minis +
+      '<p class="say">' + esc(a.say) + '</p>' +
+      chart + status + services +
       '<p class="fine">الأرقام محسوبة من الحجوزات المحفوظة نفسها، وبتتحدث مع اللوحة كل 5 ثواني. مفيش أسماء ولا أرقام موبايل في الجزء ده.</p>' +
       '</div>';
   }
