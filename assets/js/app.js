@@ -535,6 +535,134 @@
       '<p class="fine">الحساب بيتعمل على الإيميل، وبعد أول مرة تقدر تدخل من أي جهاز.</p></div>';
   }
 
+
+  function startOfWeek(t) {
+    var d = new Date(t.getTime());
+    var sinceSat = (d.getDay() + 1) % 7;
+    d.setDate(d.getDate() - sinceSat);
+    return d;
+  }
+
+  function analyticsFor(rows) {
+    var t = today();
+    var todayIso = isoDay(t);
+    var weekStartIso = isoDay(startOfWeek(t));
+    var monthKey = todayIso.slice(0, 7);
+    var live = rows.filter(function (b) { return b.status !== 'cancelled'; });
+
+    function inRange(fromIso, toIso) {
+      return live.filter(function (b) { return b.day >= fromIso && b.day <= toIso; }).length;
+    }
+
+    var monthRows = live.filter(function (b) { return String(b.day).slice(0, 7) === monthKey; });
+    var confirmed = rows.filter(function (b) { return b.status === 'confirmed'; }).length;
+    var pending = rows.filter(function (b) { return b.status === 'pending'; }).length;
+    var cancelled = rows.filter(function (b) { return b.status === 'cancelled'; }).length;
+    var active = confirmed + pending;
+
+    var days = [];
+    for (var i = 13; i >= 0; i--) {
+      var d = new Date(t.getTime());
+      d.setDate(d.getDate() - i);
+      var iso = isoDay(d);
+      days.push({ iso: iso, date: d, n: live.filter(function (b) { return b.day === iso; }).length });
+    }
+
+    var services = {};
+    live.forEach(function (b) {
+      var key = b.service_name || 'غير محدد';
+      services[key] = services[key] || { name: key, n: 0, revenue: 0 };
+      services[key].n += 1;
+      services[key].revenue += Number(b.price || 0);
+    });
+    var ranked = Object.keys(services).map(function (k) { return services[k]; })
+      .sort(function (a, b) { return b.n - a.n || b.revenue - a.revenue; }).slice(0, 5);
+
+    return {
+      today: inRange(todayIso, todayIso),
+      week: inRange(weekStartIso, todayIso),
+      month: monthRows.length,
+      revenue: monthRows.reduce(function (sum, b) { return sum + Number(b.price || 0); }, 0),
+      rate: active ? Math.round((confirmed / active) * 100) : 0,
+      confirmed: confirmed,
+      pending: pending,
+      cancelled: cancelled,
+      days: days,
+      ranked: ranked,
+      top: ranked.length ? ranked[0].n : 0
+    };
+  }
+
+  function renderAnalytics(rows) {
+    var a = analyticsFor(rows);
+
+    function kpi(value, label) {
+      return '<div class="kpi"><b>' + value + '</b><span>' + label + '</span></div>';
+    }
+
+    var kpis = '<div class="kpis">' +
+      kpi(a.today, 'النهاردة') +
+      kpi(a.week, 'الأسبوع ده') +
+      kpi(a.month, 'الشهر ده') +
+      kpi(money(a.revenue), 'إيراد الشهر') +
+      kpi(a.rate + '٪', 'نسبة التأكيد') +
+      kpi(a.cancelled, 'إلغاءات') +
+      '</div>';
+
+    var maxN = 1;
+    a.days.forEach(function (d) { if (d.n > maxN) maxN = d.n; });
+    var barW = 16, gap = 5, baseY = 92;
+    var bars = a.days.map(function (d, i) {
+      var h = d.n ? Math.max(3, Math.round((d.n / maxN) * 62)) : 0;
+      var x = 8 + i * (barW + gap);
+      var y = baseY - h;
+      var out = '';
+      if (h) out += '<rect x="' + x + '" y="' + y + '" width="' + barW + '" height="' + h + '" rx="3" class="bar"></rect>';
+      if (d.n) out += '<text x="' + (x + barW / 2) + '" y="' + (y - 5) + '" class="bar-val">' + d.n + '</text>';
+      if (i % 4 === 0 || i === a.days.length - 1) {
+        out += '<text x="' + (x + barW / 2) + '" y="' + (baseY + 12) + '" class="bar-tick">' + d.date.getDate() + '</text>';
+      }
+      return out;
+    }).join('');
+
+    var chart = '<div class="card-chart"><div class="chart-title">حجوزات آخر 14 يوم</div>' +
+      '<svg viewBox="0 0 320 108" class="bars" role="img" aria-label="عدد الحجوزات في كل يوم من آخر 14 يوم">' +
+      '<line x1="6" y1="' + baseY + '" x2="314" y2="' + baseY + '" class="bar-axis"></line>' +
+      bars + '</svg></div>';
+
+    var statusTotal = a.confirmed + a.pending + a.cancelled;
+    var segs = [
+      { key: 'confirmed', n: a.confirmed, label: 'مؤكد' },
+      { key: 'pending', n: a.pending, label: 'في الانتظار' },
+      { key: 'cancelled', n: a.cancelled, label: 'ملغي' }
+    ].filter(function (s) { return s.n > 0; });
+
+    var stack = '<div class="card-chart"><div class="chart-title">حالة الحجوزات</div>' +
+      (statusTotal
+        ? '<div class="stack">' + segs.map(function (s) {
+            return '<i class="s-' + s.key + '" style="width:' + ((s.n / statusTotal) * 100).toFixed(1) + '%"></i>';
+          }).join('') + '</div>'
+        : '<p class="fine">مفيش حجوزات لسه.</p>') +
+      '<div class="legend">' + segs.map(function (s) {
+        return '<span><i class="s-' + s.key + '"></i>' + s.label + ' <b>' + s.n + '</b></span>';
+      }).join('') + '</div></div>';
+
+    var services = '<div class="card-chart"><div class="chart-title">الخدمات الأكثر طلباً</div>' +
+      (a.ranked.length
+        ? '<div class="svc">' + a.ranked.map(function (s) {
+            var width = a.top ? Math.round((s.n / a.top) * 100) : 0;
+            return '<div class="svc-row"><div class="svc-top"><span class="svc-name">' + esc(s.name) + '</span>' +
+              '<span>' + s.n + ' حجز · ' + money(s.revenue) + '</span></div>' +
+              '<div class="svc-bar"><i style="width:' + width + '%"></i></div></div>';
+          }).join('') + '</div>'
+        : '<p class="fine">مفيش حجوزات لسه.</p>') + '</div>';
+
+    return '<div class="analytics">' +
+      '<div class="list-head">أرقام العيادة</div>' + kpis + chart + stack + services +
+      '<p class="fine">الأرقام محسوبة من الحجوزات المحفوظة نفسها، وبتتحدث مع اللوحة كل 5 ثواني. مفيش أسماء ولا أرقام موبايل في الجزء ده.</p>' +
+      '</div>';
+  }
+
   function renderClinic() {
     if (!state.session) return renderLogin();
     var rows = state.clinic.rows.slice();
@@ -557,13 +685,15 @@
 
     var totalBox = '<div class="day-total"><span>إجمالي الحجوزات القادمة</span><b>' + money(total) + '</b></div>';
 
+    var analytics = renderAnalytics(rows);
+
     var fresh = freshRow ? '<div class="fresh"><div class="fresh-tag">حجز جديد وصل دلوقتي</div>' +
       '<div class="fresh-row"><div><div class="row-name">' + esc(freshRow.patient_name) + '</div>' +
       '<div class="row-meta">' + esc(freshRow.service_name) + ' · ' + timeLabel(freshRow.slot) + '</div></div>' +
       '<span class="chip ' + (freshRow.status === 'confirmed' ? 'confirmed' : 'pending') + '">' +
       (freshRow.status === 'confirmed' ? 'مؤكد' : 'في الانتظار') + '</span></div></div>' : '';
 
-    return '<div class="panel">' + head + stats + totalBox + fresh +
+    return '<div class="panel">' + head + stats + totalBox + analytics + fresh +
       '<div class="list-head">كل الحجوزات المحفوظة</div>' +
       (state.clinic.error ? '<p class="err">' + esc(state.clinic.error) + '</p>' : '') +
       '<div class="rows">' + (state.clinic.loading ? '<p class="fine">بقرا الحجوزات...</p>' : clinicRows(rows)) + '</div>' +
