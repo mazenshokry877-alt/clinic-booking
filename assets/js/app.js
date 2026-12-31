@@ -3,7 +3,7 @@
 
   var SUPABASE_URL = 'https://lwnlzjvpukhmooqvwfsf.supabase.co';
   var SUPABASE_KEY = 'sb_publishable_tTb8' + '3XpBxaSd2sOazmR2gA_9o-NHNCl';
-  var CLINIC_PIN = 'smile-line-2027';
+  var SESSION_KEY = 'clinicSession';
 
   var SERVICES = [
     { id: 'exam', name: 'كشف وتشخيص', price: 200, note: 'فحص شامل وأشعة لو محتاجة', dur: '20 دقيقة' },
@@ -39,7 +39,11 @@
     clinic: { rows: [], loading: true, error: '', syncedAt: null },
     seenIds: {},
     freshId: null,
-    freshAt: 0
+    freshAt: 0,
+    session: readSession(),
+    authError: '',
+    authNotice: '',
+    authBusy: false
   };
 
   var viewEl = document.getElementById('view');
@@ -98,12 +102,12 @@
     return d.getHours() + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
   }
 
-    function rpc(name, body) {
+    function rpc(name, body, token) {
     return fetch(SUPABASE_URL + '/rest/v1/rpc/' + name, {
       method: 'POST',
       headers: {
         'apikey': SUPABASE_KEY,
-        'Authorization': 'Bearer ' + SUPABASE_KEY,
+        'Authorization': 'Bearer ' + (token || SUPABASE_KEY),
         'Content-Type': 'application/json'
       },
       body: JSON.stringify(body || {})
@@ -124,7 +128,135 @@
     });
   }
 
-    function loadAvailability() {
+    function readSession() {
+    try {
+      var raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return null;
+      var s = JSON.parse(raw);
+      if (!s || !s.token || !s.expiresAt || s.expiresAt < Date.now()) {
+        localStorage.removeItem(SESSION_KEY);
+        return null;
+      }
+      return s;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function saveSession(payload) {
+    var session = {
+      token: payload.access_token,
+      refresh: payload.refresh_token,
+      email: payload.user && payload.user.email ? payload.user.email : '',
+      expiresAt: Date.now() + (payload.expires_in ? payload.expires_in * 1000 : 3600000)
+    };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    state.session = session;
+  }
+
+  function clearSession() {
+    localStorage.removeItem(SESSION_KEY);
+    state.session = null;
+  }
+
+  function needsSecondFactor() {
+    return false;
+  }
+
+  function authRequest(path, body) {
+    return fetch(SUPABASE_URL + '/auth/v1/' + path, {
+      method: 'POST',
+      headers: {
+        'apikey': SUPABASE_KEY,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body)
+    }).then(function (res) {
+      return res.text().then(function (text) {
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+        return { ok: res.ok, status: res.status, data: data };
+      });
+    });
+  }
+
+  function authMessage(data) {
+    if (!data) return '';
+    return data.msg || data.message || data.error_description || data.error || '';
+  }
+
+  function signIn(email, password) {
+    if (state.authBusy) return;
+    state.authBusy = true;
+    state.authError = '';
+    state.authNotice = '';
+    render();
+
+    authRequest('token?grant_type=password', { email: email, password: password })
+      .then(function (r) {
+        state.authBusy = false;
+        if (r.ok && r.data && r.data.access_token) {
+          saveSession(r.data);
+          state.authError = '';
+          if (needsSecondFactor()) {
+            clearSession();
+            state.authError = 'الحساب محتاج خطوة تحقق تانية.';
+          }
+          render();
+          loadClinic();
+          return;
+        }
+        state.authError = r.data && r.data.error === 'invalid_grant'
+          ? 'الإيميل أو كلمة السر غلط.'
+          : (authMessage(r.data) || 'الدخول متمش. جرّب تاني.');
+        render();
+      })
+      .catch(function () {
+        state.authBusy = false;
+        state.authError = 'مفيش اتصال بالسيرفر.';
+        render();
+      });
+  }
+
+  function signUp(email, password) {
+    if (state.authBusy) return;
+    state.authBusy = true;
+    state.authError = '';
+    state.authNotice = '';
+    render();
+
+    authRequest('signup', { email: email, password: password })
+      .then(function (r) {
+        state.authBusy = false;
+        if (r.ok) {
+          if (r.data && r.data.access_token) {
+            saveSession(r.data);
+            render();
+            loadClinic();
+          } else {
+            state.authNotice = 'تم إنشاء الحساب. افتح رسالة التأكيد اللي وصلت على الإيميل وبعدها ادخل.';
+            render();
+          }
+          return;
+        }
+        state.authError = authMessage(r.data) || 'إنشاء الحساب متمش.';
+        render();
+      })
+      .catch(function () {
+        state.authBusy = false;
+        state.authError = 'مفيش اتصال بالسيرفر.';
+        render();
+      });
+  }
+
+  function signOut() {
+    clearSession();
+    state.clinic.rows = [];
+    state.seenIds = {};
+    render();
+  }
+
+  function loadAvailability() {
     var from = isoDay(today());
     state.loadingSlots = true;
     return restGet('bookings?select=day,slot,status&day=gte.' + from + '&status=neq.cancelled')
@@ -230,7 +362,8 @@
   }
 
     function loadClinic() {
-    return rpc('clinic_bookings', { pin: CLINIC_PIN })
+    if (!state.session) { state.clinic.loading = false; render(); return Promise.resolve(); }
+    return rpc('clinic_bookings', {}, state.session.token)
       .then(function (r) {
         if (r.ok && Array.isArray(r.data)) {
           var rows = r.data.filter(function (b) { return b.status !== 'cancelled' || true; });
@@ -245,6 +378,9 @@
           state.clinic.rows = rows;
           state.clinic.error = '';
           state.clinic.syncedAt = timeNow();
+        } else if (r.status === 401 || r.status === 403) {
+          clearSession();
+          state.clinic.error = '';
         } else {
           state.clinic.error = 'مش قادر أقرا الحجوزات دلوقتي';
         }
@@ -259,7 +395,7 @@
   }
 
   function setStatus(id, status) {
-    rpc('clinic_set_status', { pin: CLINIC_PIN, booking_id: id, new_status: status })
+    rpc('clinic_set_status', { booking_id: id, new_status: status }, state.session.token)
       .then(function () { return loadClinic(); });
   }
 
@@ -381,7 +517,23 @@
     }).join('');
   }
 
+  function renderLogin() {
+    return '<div class="panel">' +
+      '<div class="clinic-top"><div><div class="clinic-title">لوحة العيادة</div>' +
+      '<div class="clinic-sub">حساب واحد لكل عيادة</div></div></div>' +
+      '<h1 class="h1">ادخل بحساب العيادة</h1>' +
+      '<p class="lead">اللوحة مش بتفتح غير بحساب العيادة، والبيانات بتتقري بجلسة الحساب نفسه.</p>' +
+      '<label class="field"><span>الإيميل</span><input id="a-email" type="email" autocomplete="username" class="ltr" placeholder="clinic@example.com" /></label>' +
+      '<label class="field"><span>كلمة السر</span><input id="a-pass" type="password" autocomplete="current-password" class="ltr" /></label>' +
+      (state.authError ? '<p class="err">' + esc(state.authError) + '</p>' : '') +
+      (state.authNotice ? '<p class="fine">' + esc(state.authNotice) + '</p>' : '') +
+      '<button class="primary" id="btn-signin" ' + (state.authBusy ? 'disabled' : '') + '>' + (state.authBusy ? 'بيدخل...' : 'دخول') + '</button>' +
+      '<button class="ghost" id="btn-signup" ' + (state.authBusy ? 'disabled' : '') + '>إنشاء حساب عيادة</button>' +
+      '<p class="fine">الحساب بيتعمل على الإيميل، وبعد أول مرة تقدر تدخل من أي جهاز.</p></div>';
+  }
+
   function renderClinic() {
+    if (!state.session) return renderLogin();
     var rows = state.clinic.rows.slice();
     var active = rows.filter(function (b) { return b.status !== 'cancelled'; });
     var confirmed = rows.filter(function (b) { return b.status === 'confirmed'; });
@@ -392,7 +544,8 @@
     var head = '<div class="clinic-top"><div>' +
       '<div class="clinic-title">حجوزات العيادة</div>' +
       '<div class="clinic-sub">' + (state.clinic.syncedAt ? 'آخر تحديث ' + state.clinic.syncedAt : 'بيتزامن...') + '</div></div>' +
-      '<div class="wa-status"><span class="live-dot"></span>متزامن مع قاعدة البيانات</div></div>';
+      '<div class="wa-status"><span class="live-dot"></span>متزامن مع قاعدة البيانات</div></div>' +
+      '<div class="clinic-sub">' + esc(state.session.email) + ' · <button class="mini" id="btn-signout">خروج</button></div>';
 
     var stats = '<div class="stats">' +
       '<div class="stat"><b>' + active.length + '</b><span>حجز قادم</span></div>' +
@@ -432,6 +585,24 @@
 
     var again = document.getElementById('btn-again');
     if (again) again.onclick = startFlow;
+
+    var signin = document.getElementById('btn-signin');
+    if (signin) signin.onclick = function () {
+      var email = (document.getElementById('a-email') || {}).value || '';
+      var pass = (document.getElementById('a-pass') || {}).value || '';
+      signIn(email.trim(), pass);
+    };
+
+    var signup = document.getElementById('btn-signup');
+    if (signup) signup.onclick = function () {
+      var email = (document.getElementById('a-email') || {}).value || '';
+      var pass = (document.getElementById('a-pass') || {}).value || '';
+      if (pass.length < 6) { state.authError = 'كلمة السر لازم 6 حروف على الأقل.'; render(); return; }
+      signUp(email.trim(), pass);
+    };
+
+    var signout = document.getElementById('btn-signout');
+    if (signout) signout.onclick = signOut;
 
     var seeClinic = document.getElementById('btn-see-clinic');
     if (seeClinic) seeClinic.onclick = function () { switchView('clinic'); };
