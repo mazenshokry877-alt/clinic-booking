@@ -43,7 +43,9 @@
     session: readSession(),
     authError: '',
     authNotice: '',
-    authBusy: false
+    authBusy: false,
+    authEmail: '',
+    authPass: ''
   };
 
   var viewEl = document.getElementById('view');
@@ -198,6 +200,7 @@
         if (r.ok && r.data && r.data.access_token) {
           saveSession(r.data);
           state.authError = '';
+          state.authPass = '';
           if (needsSecondFactor()) {
             clearSession();
             state.authError = 'الحساب محتاج خطوة تحقق تانية.';
@@ -362,7 +365,7 @@
   }
 
     function loadClinic() {
-    if (!state.session) { state.clinic.loading = false; render(); return Promise.resolve(); }
+    if (!state.session) { state.clinic.loading = false; return Promise.resolve(); }
     return rpc('clinic_bookings', {}, state.session.token)
       .then(function (r) {
         if (r.ok && Array.isArray(r.data)) {
@@ -523,8 +526,8 @@
       '<div class="clinic-sub">حساب واحد لكل عيادة</div></div></div>' +
       '<h1 class="h1">ادخل بحساب العيادة</h1>' +
       '<p class="lead">اللوحة مش بتفتح غير بحساب العيادة، والبيانات بتتقري بجلسة الحساب نفسه.</p>' +
-      '<label class="field"><span>الإيميل</span><input id="a-email" type="email" autocomplete="username" class="ltr" placeholder="clinic@example.com" /></label>' +
-      '<label class="field"><span>كلمة السر</span><input id="a-pass" type="password" autocomplete="current-password" class="ltr" /></label>' +
+      '<label class="field"><span>الإيميل</span><input id="a-email" type="email" autocomplete="username" class="ltr" placeholder="clinic@example.com" value="' + esc(state.authEmail) + '" /></label>' +
+      '<label class="field"><span>كلمة السر</span><input id="a-pass" type="password" autocomplete="current-password" class="ltr" value="' + esc(state.authPass) + '" /></label>' +
       (state.authError ? '<p class="err">' + esc(state.authError) + '</p>' : '') +
       (state.authNotice ? '<p class="fine">' + esc(state.authNotice) + '</p>' : '') +
       '<button class="primary" id="btn-signin" ' + (state.authBusy ? 'disabled' : '') + '>' + (state.authBusy ? 'بيدخل...' : 'دخول') + '</button>' +
@@ -586,19 +589,20 @@
     var again = document.getElementById('btn-again');
     if (again) again.onclick = startFlow;
 
+    var authEmailEl = document.getElementById('a-email');
+    var authPassEl = document.getElementById('a-pass');
+    if (authEmailEl) authEmailEl.oninput = function () { state.authEmail = authEmailEl.value; };
+    if (authPassEl) authPassEl.oninput = function () { state.authPass = authPassEl.value; };
+
     var signin = document.getElementById('btn-signin');
     if (signin) signin.onclick = function () {
-      var email = (document.getElementById('a-email') || {}).value || '';
-      var pass = (document.getElementById('a-pass') || {}).value || '';
-      signIn(email.trim(), pass);
+      signIn((state.authEmail || '').trim(), state.authPass || '');
     };
 
     var signup = document.getElementById('btn-signup');
     if (signup) signup.onclick = function () {
-      var email = (document.getElementById('a-email') || {}).value || '';
-      var pass = (document.getElementById('a-pass') || {}).value || '';
-      if (pass.length < 6) { state.authError = 'كلمة السر لازم 6 حروف على الأقل.'; render(); return; }
-      signUp(email.trim(), pass);
+      if ((state.authPass || '').length < 6) { state.authError = 'كلمة السر لازم 6 حروف على الأقل.'; render(); return; }
+      signUp((state.authEmail || '').trim(), state.authPass || '');
     };
 
     var signout = document.getElementById('btn-signout');
