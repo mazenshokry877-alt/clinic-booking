@@ -561,9 +561,9 @@
     var active = confirmed + pending;
 
     var days = [];
-    for (var i = 13; i >= 0; i--) {
+    for (var i = 0; i < 14; i++) {
       var d = new Date(t.getTime());
-      d.setDate(d.getDate() - i);
+      d.setDate(d.getDate() + i);
       var iso = isoDay(d);
       days.push({ iso: iso, date: d, n: live.filter(function (b) { return b.day === iso; }).length });
     }
@@ -625,8 +625,8 @@
       return out;
     }).join('');
 
-    var chart = '<div class="card-chart"><div class="chart-title">حجوزات آخر 14 يوم</div>' +
-      '<svg viewBox="0 0 320 108" class="bars" role="img" aria-label="عدد الحجوزات في كل يوم من آخر 14 يوم">' +
+    var chart = '<div class="card-chart"><div class="chart-title">حجوزات الجاي 14 يوم</div>' +
+      '<svg viewBox="0 0 320 108" class="bars" role="img" aria-label="عدد الحجوزات في كل يوم من الأيام الجاية 14">' +
       '<line x1="6" y1="' + baseY + '" x2="314" y2="' + baseY + '" class="bar-axis"></line>' +
       bars + '</svg></div>';
 
